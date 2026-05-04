@@ -56,6 +56,36 @@ Eğitim Merkezine beyin dosyası + rakipleri yükler. Sistem **Evolution Strateg
 
 ---
 
+## 🚨 TEMEL KURALLAR (ZORUNLU)
+
+> **⛔ KURAL TABANLI YAKLAŞIM TAMAMEN YASAKTIR!**
+>
+> Arenaya yüklediğiniz ajan **mutlaka eğitilmiş bir sinir ağı modeli** olmalıdır.
+> `if/else` ile hareket eden kural tabanlı ajanlar turnuvaya **kabul edilmez** ve diskalifiye edilir.
+> Kural tabanlı ajanları sadece **eğitim sırasında rakip** olarak kullanabilirsiniz.
+
+### 📁 Dosya İsimlendirme Kuralı
+
+Tüm dosyalarınızı **`ad_soyad_numara`** formatında isimlendirin:
+
+```
+ad_soyad_numara.py      ← Arena ajanı (Python kodu)
+ad_soyad_numara.json    ← Eğitilmiş model ağırlıkları
+```
+
+⚠️ **`.py` ve `.json` dosyalarının isimleri BİREBİR AYNI olmalıdır!** (Uzantı hariç)
+
+⚠️ **Arena ajanınızın kodunda da JSON dosya adını doğru yazın:**
+```python
+# ✅ DOĞRU — kendi dosya adınızla eşleşmeli
+json_path = os.path.join(self.data_dir, "ad_soyad_numara.json")
+
+# ❌ YANLIŞ — genel isim kullanmayın
+json_path = os.path.join(self.data_dir, "model.json")
+```
+
+---
+
 ## 🎯 3. HARİTA VE NESNE KODLARI (30x30 Matris)
 
 Modelin göreceği matristeki sayılar:
@@ -91,6 +121,12 @@ Modelin göreceği matristeki sayılar:
 ### Hız ve Karar
 - Her ajana karar vermesi için **100ms (0.1 sn)** süre tanınır
 - Süreyi aşarsan **hükmen mağlup** olursun
+
+### Meyve Üretimi
+- Haritada her an **1 Kırmızı Elma**, **1 Altın Elma** ve **1 Zehirli Meyve** bulunur
+- Bir meyve yendiğinde aynı türden yeni bir meyve rastgele boş bir hücrede doğar
+- ⚠️ **1000 adımdan sonra yeni meyve üretilmez!** Yenen meyveler geri gelmez
+- Bu, oyunun son bölümünde (1000–2000 arası) enerji yönetimini kritik hale getirir
 
 ### Torus Dünyası
 - 30x30 harita **sonsuz**: sağdan çıkınca soldan, alttan çıkınca üstten girersin
@@ -266,7 +302,10 @@ Yapay zekan belli bir seviyeye geldikten sonra, onu daha da geliştirmek için *
 
 ## 🏆 8. ARENAYA NASIL YÜKLERİM?
 
-Eğitim sonucunda aldığın `model.json` dosyasını arenada kullanmak için bir **Arena Ajanı (.py)** yazman gerekiyor. Bu dosya `model.json`'daki ağırlıkları yükleyip oyunda karar verir:
+Eğitim sonucunda aldığın `model.json` dosyasını arenada kullanmak için bir **Arena Ajanı (.py)** yazman gerekiyor. Bu dosya `model.json`'daki ağırlıkları yükleyip oyunda karar verir.
+
+> ⚠️ **Dosya isimlendirmesi:** `ad_soyad_numara.py` ve `ad_soyad_numara.json` formatında olmalı!
+> Örnek: `ad_soyad_numara.py` + `ad_soyad_numara.json`
 
 ```python
 import os
@@ -275,13 +314,14 @@ import numpy as np
 from base_agent import BaseAgent
 
 class OgrenciYilan(BaseAgent):
-    def __init__(self, name="BenimAjan", data_dir=None):
+    def __init__(self, name="Ad_Soyad", data_dir=None):
         super().__init__(name=name, data_dir=data_dir)
 
+        # ⚠️ Dosya adınız ne ise burada da AYNI ismi yazın!
         if self.data_dir:
-            json_path = os.path.join(self.data_dir, "model.json")
+            json_path = os.path.join(self.data_dir, "ad_soyad_numara.json")
         else:
-            json_path = "model.json"
+            json_path = "ad_soyad_numara.json"
 
         with open(json_path, "r") as f:
             weights = json.load(f)
@@ -311,8 +351,9 @@ class OgrenciYilan(BaseAgent):
 ```
 
 ### Yükleme:
-1. Sol panelde **Tekli Yükleme** kısmından `.py` dosyanı ve `model.json`'u yükle
+1. Sol panelde **Tekli Yükleme** kısmından `.py` ve `.json` dosyalarını **birlikte** seç ve yükle
 2. **Toplu Yükleme (ZIP):** Birden fazla ajan yüklemek için ZIP kullanabilirsin
+3. ⚠️ `.py` ve `.json` dosya isimleri aynı olmalı, aksi halde sistem eşleştiremez!
 
 ---
 
@@ -366,11 +407,11 @@ arena_v2/
 
 ```
 1. Beyin dosyası yaz    →  my_brain.py (mimari + ödül/ceza + forward)
-2. Rakip yaz            →  rakip.py (kural tabanlı basit ajan)
+2. Rakip yaz            →  rakip.py (kural tabanlı basit ajan — sadece eğitim için!)
 3. Eğitim Merkezine git →  Beyin + Rakipleri yükle → Eğitimi Başlat
-4. model.json indir     →  Eğitilmiş ağırlıklar
-5. Arena ajanı yaz      →  OgrenciYilan.py (model.json'u okuyup forward yapan)
-6. Arenaya yükle        →  OgrenciYilan.py + model.json
+4. model.json indir     →  ad_soyad_numara.json olarak kaydet
+5. Arena ajanı yaz      →  ad_soyad_numara.py (json'u okuyup forward yapan)
+6. Arenaya yükle        →  ad_soyad_numara.py + ad_soyad_numara.json
 7. Yarıştır!            →  Diğer öğrencilere karşı maç yap
 ```
 
