@@ -19,6 +19,7 @@ import importlib.util
 import inspect
 from pathlib import Path
 import logging
+import random
 
 import numpy as np
 from flask import Flask, request, jsonify, render_template, make_response
@@ -30,7 +31,6 @@ from base_agent import BaseAgent
 
 BASE = Path(__file__).parent
 UPLOADS = BASE / "uploads"
-LEADERBOARD_FILE = BASE / "leaderboard.json"
 UPLOADS.mkdir(exist_ok=True)
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
@@ -47,7 +47,9 @@ log.setLevel(logging.ERROR)
 STATE_LOCK = threading.Lock()
 STATE = {
     "phase": "idle",       # idle | running | done
-    "match_queue": [],     # dict lists: [{"p1", "p2", "played": False, "winner": None}]
+    "bracket": [],         # rounds: [[match, match...], [match...], ...]
+    "round_index": 0,
+    "next_match_id": 1,
     "current_match": None,
     "live_game": None,
     "tournament_id": 0,
@@ -62,71 +64,6 @@ STATE = {
         8: {"len": -2, "egy": 100, "name": "Zehirli Meyve"}
     }
 }
-
-
-# ---------------- Leaderboard ----------------
-def load_leaderboard():
-    if LEADERBOARD_FILE.exists():
-        try:
-            return json.loads(LEADERBOARD_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-    return {}
-
-
-def save_leaderboard(lb):
-    LEADERBOARD_FILE.write_text(json.dumps(lb, indent=2, ensure_ascii=False), encoding="utf-8")
-
-
-def points_for_rank(rank):
-    table = {1: 100, 2: 70, 3: 50, 4: 50,
-             5: 30, 6: 30, 7: 30, 8: 30,
-             9: 15, 10: 15, 11: 15, 12: 15,
-             13: 15, 14: 15, 15: 15, 16: 15}
-    return table.get(rank, 5)
-
-
-def update_leaderboard(rounds):
-    """
-    Turnuva bitince çağrılır.
-    """
-    standings = T.get_final_standings(rounds)
-    lb = load_leaderboard()
-    
-    with STATE_LOCK:
-        tid = STATE["tournament_id"]
-        wp = STATE.get("win_points", 50)
-        fp = STATE.get("food_points", 10)
-        
-    pts_map = {}
-    for rnd in rounds:
-        for m in rnd:
-            if not m["played"]: continue
-            p1, p2 = m["p1"], m["p2"]
-            if p1 and p1 != "__BYE__":
-                pts_map.setdefault(p1, 0)
-                l1 = m["p1_length"] if m.get("p1_length") is not None else 0
-                if l1 >= 3: pts_map[p1] += (l1 - 3) * fp
-            if p2 and p2 != "__BYE__":
-                pts_map.setdefault(p2, 0)
-                l2 = m["p2_length"] if m.get("p2_length") is not None else 0
-                if l2 >= 3: pts_map[p2] += (l2 - 3) * fp
-            if m["winner"] and m["winner"] != "__BYE__":
-                pts_map.setdefault(m["winner"], 0)
-                if p1 != "__BYE__" and p2 != "__BYE__":
-                    pts_map[m["winner"]] += wp
-                    
-    for name, rank in standings.items():
-        pts = pts_map.get(name, 0)
-        if name not in lb:
-            lb[name] = {"total": 0, "history": []}
-        existing = [h for h in lb[name]["history"] if h["tournament"] == tid]
-        if existing:
-            existing[0].update({"rank": rank, "points": pts})
-        else:
-            lb[name]["history"].append({"tournament": tid, "rank": rank, "points": pts})
-        lb[name]["total"] = lb[name]["history"][-1]["points"]
-    save_leaderboard(lb)
 
 
 # ---------------- Ajan yükleme ----------------
@@ -316,117 +253,184 @@ def play_match_blocking(player_a: str, player_b: str):
     return winner, game.snakes[0].length, game.snakes[1].length, game.step_count
 
 
-def process_match_points(m):
-    """
-    Lig usulü puanlama sistemi:
-    - Rakibi Doğrudan Elemek (Çarpma/Açlık): 3 Puan
-    - Adım Süresi Sonunda Boy Farkıyla Kazanmak: 2 Puan
-    - Beraberlik: 1 Puan
-    - Kaybetmek: 0 Puan
-    """
-    if not m.get("played"):
-        return
-    
-    p1 = m["p1"]
-    p2 = m["p2"]
-    winner = m.get("winner")
-    reason = m.get("reason", "")
-    
-    # Puanları hesapla
-    p1_pts = 0
-    p2_pts = 0
-    
-    # Kazananı belirle ve puan tipini saptla
-    ko_keywords = ["duvara çarptı", "gövdesine çarptı", "gövdeye çarptı", "enerjisi bitti", 
-                    "açlıktan", "kafa-kafa", "eşit kafa", "zaman aşımı", "HATA"]
-    
-    is_ko = any(kw in reason for kw in ko_keywords)
-    
-    if winner == p1:
-        if is_ko:
-            p1_pts = 3  # K.O. - rakibi direkt eledi
-        else:
-            p1_pts = 2  # Boy farkıyla kazandı
-        p2_pts = 0
-    elif winner == p2:
-        if is_ko:
-            p2_pts = 3
-        else:
-            p2_pts = 2
-        p1_pts = 0
-    else:
-        # Beraberlik
-        p1_pts = 1
-        p2_pts = 1
-    
-    # Leaderboard'u güncelle
-    lb = load_leaderboard()
-    
-    for name, pts in [(p1, p1_pts), (p2, p2_pts)]:
-        if name and name != "__BYE__":
-            if name not in lb:
-                lb[name] = {"total": 0, "wins": 0, "draws": 0, "losses": 0, "played": 0}
-            
-            lb[name]["played"] = lb[name].get("played", 0) + 1
-            lb[name]["total"] = lb[name].get("total", 0) + pts
-            
-            if pts == 3 or pts == 2:
-                lb[name]["wins"] = lb[name].get("wins", 0) + 1
-            elif pts == 1:
-                lb[name]["draws"] = lb[name].get("draws", 0) + 1
-            else:
-                lb[name]["losses"] = lb[name].get("losses", 0) + 1
-    
-    save_leaderboard(lb)
+def _round_label(match_count: int) -> str:
+    if match_count <= 0:
+        return "Tur"
+    if match_count == 1:
+        return "Final"
+    if match_count == 2:
+        return "Yarı Final"
+    if match_count == 4:
+        return "Çeyrek Final"
+    # Round of N (yaklaşık)
+    return f"Tur (Son {match_count * 2})"
 
-def tournament_runner():
-    """Arka planda lig sırayla yürüt."""
+
+def _make_match(match_id: int, p1: str, p2: str, round_index: int) -> dict:
+    return {
+        "id": match_id,
+        "round": round_index,
+        "p1": p1,
+        "p2": p2,
+        "played": False,
+        "winner": None,
+        "p1_length": None,
+        "p2_length": None,
+        "steps": None,
+        "reason": None,
+    }
+
+
+def _pair_sequential(players: list[str]) -> list[list[str]]:
+    pairs = []
+    i = 0
+    while i < len(players):
+        p1 = players[i]
+        p2 = players[i + 1] if i + 1 < len(players) else "__BYE__"
+        pairs.append([p1, p2])
+        i += 2
+    return pairs
+
+
+def _build_first_round(all_players: list[str], manual_matches: list | None) -> list[list[str]]:
+    """İlk turu oluşturur. manual_matches verilirse önce onları kullanır, kalanlara BYE verir."""
+    used = set()
+    pairs: list[list[str]] = []
+
+    if manual_matches and isinstance(manual_matches, list):
+        for item in manual_matches:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise ValueError("manual_matches formatı hatalı (['p1','p2'] listesi olmalı)")
+            p1, p2 = item[0], item[1]
+            if p1 not in all_players or p2 not in all_players:
+                raise ValueError(f"Manuel eşleşmede geçersiz oyuncu var: {p1} vs {p2}")
+            if p1 == p2:
+                raise ValueError("Manuel eşleşmede aynı oyuncu iki kez seçilemez")
+            if p1 in used or p2 in used:
+                raise ValueError("Manuel eşleşmede bir oyuncu birden fazla maçta kullanılmış")
+            used.add(p1)
+            used.add(p2)
+            pairs.append([p1, p2])
+
+    # Kalan oyuncular BYE geçsin
+    remaining = [p for p in all_players if p not in used]
+    for p in remaining:
+        pairs.append([p, "__BYE__"])
+
+    # Tamamen rastgele modda: tüm listeyi karıştırıp eşle
+    if not pairs:
+        shuffled = list(all_players)
+        random.shuffle(shuffled)
+        pairs = _pair_sequential(shuffled)
+
+    return pairs
+
+
+def knockout_runner():
+    """Arka planda eleme usulü turnuva yürüt."""
     while True:
         with STATE_LOCK:
             if STATE["phase"] != "running":
                 return
-            
-            m_idx = None
-            m = None
-            for i, qm in enumerate(STATE["match_queue"]):
-                if not qm["played"]:
-                    m_idx = i
-                    m = qm
-                    break
-                    
-            if m is None:
+
+            bracket = STATE.get("bracket", [])
+            r_idx = int(STATE.get("round_index", 0))
+            if not bracket or r_idx >= len(bracket):
                 STATE["phase"] = "done"
                 return
-            else:
-                STATE["current_match"] = {
-                    "p1": m["p1"], "p2": m["p2"],
-                    "id": m["id"], "round_name": f"Maç #{m['id']} - Lig"
-                }
 
+            current_round = bracket[r_idx]
+            label = _round_label(len(current_round))
+
+            # Sıradaki oynanmamış maçı bul
+            m = next((mm for mm in current_round if not mm.get("played")), None)
+            if m is None:
+                # Tur bitti → sonraki turu oluştur
+                winners = [mm.get("winner") for mm in current_round if mm.get("winner") and mm.get("winner") != "__BYE__"]
+                if len(winners) <= 1:
+                    STATE["phase"] = "done"
+                    STATE["current_match"] = None
+                    STATE["live_game"] = None
+                    return
+
+                next_round_idx = r_idx + 1
+                pairs = _pair_sequential(winners)
+                next_round = []
+                for p1, p2 in pairs:
+                    mid = int(STATE.get("next_match_id", 1))
+                    STATE["next_match_id"] = mid + 1
+                    next_round.append(_make_match(mid, p1, p2, next_round_idx))
+                STATE["bracket"].append(next_round)
+                STATE["round_index"] = next_round_idx
+                continue
+
+            # BYE ise otomatik geç
+            if m.get("p1") == "__BYE__" and m.get("p2") == "__BYE__":
+                m.update({"played": True, "winner": "__BYE__", "p1_length": 0, "p2_length": 0, "steps": 0, "reason": "BYE"})
+                STATE["current_match"] = None
+                continue
+
+            if m.get("p2") == "__BYE__" and m.get("p1") != "__BYE__":
+                m.update({"played": True, "winner": m["p1"], "p1_length": 0, "p2_length": 0, "steps": 0, "reason": "BYE"})
+                STATE["match_history"].append({
+                    "id": m["id"],
+                    "round_name": f"{label} (BYE)",
+                    "p1": m["p1"], "p2": m["p2"],
+                    "winner": m["winner"],
+                    "p1_length": 0, "p2_length": 0,
+                    "steps": 0,
+                    "reason": "BYE"
+                })
+                STATE["current_match"] = None
+                continue
+
+            if m.get("p1") == "__BYE__" and m.get("p2") != "__BYE__":
+                m.update({"played": True, "winner": m["p2"], "p1_length": 0, "p2_length": 0, "steps": 0, "reason": "BYE"})
+                STATE["match_history"].append({
+                    "id": m["id"],
+                    "round_name": f"{label} (BYE)",
+                    "p1": m["p1"], "p2": m["p2"],
+                    "winner": m["winner"],
+                    "p1_length": 0, "p2_length": 0,
+                    "steps": 0,
+                    "reason": "BYE"
+                })
+                STATE["current_match"] = None
+                continue
+
+            STATE["current_match"] = {
+                "p1": m["p1"],
+                "p2": m["p2"],
+                "id": m["id"],
+                "round_name": label,
+            }
+
+        # lock dışı: maçı oynat
         winner, l1, l2, steps = play_match_blocking(m["p1"], m["p2"])
-        
+
         with STATE_LOCK:
             reason = ""
-            lg = STATE["live_game"]
+            lg = STATE.get("live_game")
             if lg is not None:
                 snakes_list = lg.get("snakes", []) if isinstance(lg, dict) else lg.snakes
                 for s in snakes_list:
-                    # Eger item bir dict ise dict'ten oku, obje ise attribute'tan
                     alive = s.get("alive") if isinstance(s, dict) else s.alive
                     if not alive:
                         s_name = s.get("name") if isinstance(s, dict) else s.name
                         d_reaz = s.get("death_reason") if isinstance(s, dict) else s.death_reason
                         reason += f"{str(s_name)}: {str(d_reaz)} "
-            
+
             m["winner"] = winner
             m["p1_length"] = l1
             m["p2_length"] = l2
             m["steps"] = steps
             m["reason"] = reason
             m["played"] = True
-            
+
+            label = _round_label(len(STATE["bracket"][int(STATE.get("round_index", 0))]))
             STATE["match_history"].append({
                 "id": m["id"],
+                "round_name": label,
                 "p1": m["p1"], "p2": m["p2"],
                 "winner": winner,
                 "p1_length": l1,
@@ -436,8 +440,7 @@ def tournament_runner():
             })
             STATE["current_match"] = None
             STATE["live_game"] = None
-            
-        process_match_points(m)
+
         time.sleep(1.0)
 
 
@@ -943,85 +946,61 @@ def delete_player(n):
     return jsonify({"ok": True})
 
 
-import random
-
-def generate_random_matches(players, per_player=3):
-    matches = []
-    # Very basic: each player plays 'per_player' matches approximately
-    counts = {p: 0 for p in players}
-    for p in players:
-        opponents = [x for x in players if x != p]
-        random.shuffle(opponents)
-        for opp in opponents:
-            if counts[p] >= per_player: break
-            if counts[opp] >= per_player: continue
-            if (p, opp) not in [(m[0], m[1]) for m in matches] and (opp, p) not in [(m[0], m[1]) for m in matches]:
-                matches.append([p, opp])
-                counts[p] += 1
-                counts[opp] += 1
-    return matches
-
 @app.route("/api/start", methods=["POST"])
-def start_league():
+def start_knockout():
+    data = request.get_json(silent=True) or {}
+    manual_matches = data.get("manual_matches")
+
+    # 1) Geçerli oyuncuları topla
     with STATE_LOCK:
         if STATE["phase"] == "running":
-            return jsonify({"ok": False, "error": "Lig zaten devam ediyor"}), 400
-            
+            return jsonify({"ok": False, "error": "Turnuva zaten devam ediyor"}), 400
         limit = STATE["mb_limit"]
-        valid_players = []
-        for name in list_players():
-            size = player_params_size_mb(name)
-            pdir = UPLOADS / name
-            has_params = any(f.is_file() and f.suffix.lower() != ".py" for f in pdir.iterdir())
-            if size <= limit and has_params:
-                valid_players.append(name)
-        
-        players = valid_players
-        if len(players) < 2:
-            return jsonify({"ok": False, "error": "En az 2 geçerli oyuncu gerekli."}), 400
-        
-        data = request.get_json(silent=True) or {}
-        
-        manual_matches = data.get("manual_matches")
-        if manual_matches and isinstance(manual_matches, list):
-            matches = manual_matches
-        else:
-            per_player = int(data.get("per_player", 3))
-            matches = generate_random_matches(players, per_player)
-            
-        queue = []
-        for i, pair in enumerate(matches):
-            p1, p2 = pair[0], pair[1]
-            if p1 not in players: p1 = players[0]
-            if p2 not in players: p2 = players[1]
-            queue.append({
-                "id": i + 1,
-                "p1": p1,
-                "p2": p2,
-                "played": False,
-                "winner": None,
-                "p1_length": None,
-                "p2_length": None,
-                "steps": None,
-                "reason": None
-            })
-            
-        STATE["match_queue"] = queue
+
+    valid_players = []
+    for name in list_players():
+        size = player_params_size_mb(name)
+        pdir = UPLOADS / name
+        has_params = any(f.is_file() and f.suffix.lower() != ".py" for f in pdir.iterdir())
+        if size <= limit and has_params:
+            valid_players.append(name)
+
+    players = valid_players
+    if len(players) < 2:
+        return jsonify({"ok": False, "error": "En az 2 geçerli oyuncu gerekli."}), 400
+
+    # 2) İlk tur eşleşmelerini (pair listesi) oluştur
+    try:
+        pairs = _build_first_round(players, manual_matches)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+    # 3) State'e yaz (id üretimi lock altında)
+    with STATE_LOCK:
+        STATE["next_match_id"] = 1
+        first_round = []
+        for p1, p2 in pairs:
+            mid = int(STATE["next_match_id"])
+            STATE["next_match_id"] = mid + 1
+            first_round.append(_make_match(mid, p1, p2, 0))
+
+        STATE["bracket"] = [first_round]
+        STATE["round_index"] = 0
         STATE["phase"] = "running"
         STATE["tournament_id"] += 1
         STATE["current_match"] = None
         STATE["live_game"] = None
         STATE["match_history"] = []
-        
+
         # Log config settings
         print(f"\n=======================")
-        print(f"🏆 TURNUVA BAŞLATILDI:")
+        print(f"🏆 ELEME TURNUVASI BAŞLATILDI:")
         print(f"- Time Limit: {STATE.get('time_limit', 0.1)}s")
         print(f"- Max Steps: {STATE.get('max_steps', 2000)}")
         print(f"- MB Sınırı: {STATE.get('mb_limit', 20)} MB")
         print(f"=======================\n")
 
-    threading.Thread(target=tournament_runner, daemon=True).start()
+    threading.Thread(target=knockout_runner, daemon=True).start()
     return jsonify({"ok": True})
 
 
@@ -1030,17 +1009,16 @@ def api_state():
     with STATE_LOCK:
         return jsonify({
             "phase": STATE["phase"],
-            "rounds": STATE.get("rounds", []),  # 'rounds' olmayabilir o yüzden güvenli okuyoruz
             "current_match": STATE["current_match"],
             "live_game": STATE["live_game"],
             "tournament_id": STATE["tournament_id"],
+            "bracket": STATE.get("bracket", []),
+            "round_index": STATE.get("round_index", 0),
             "speed_ms": STATE["speed_ms"],
             "max_steps": STATE["max_steps"],
             "mb_limit": STATE["mb_limit"],
             "time_limit": STATE.get("time_limit", 0.1),
             "fruit_rewards": STATE.get("fruit_rewards"),
-            "win_points": STATE.get("win_points", 50),
-            "food_points": STATE.get("food_points", 10),
             "match_history": STATE["match_history"][-30:],
         })
 
@@ -1055,35 +1033,13 @@ def set_speed():
     return jsonify({"ok": True, "ms": ms})
 
 
-@app.route("/api/leaderboard")
-def api_leaderboard():
-    lb = load_leaderboard()
-    rows = []
-    for name, data in lb.items():
-        played = data.get("played", 0)
-        wins = data.get("wins", 0)
-        draws = data.get("draws", 0)
-        losses = data.get("losses", 0)
-        total = data.get("total", 0)
-        avg = round(total / played, 2) if played > 0 else 0
-        rows.append({
-            "name": name,
-            "played": played,
-            "wins": wins,
-            "draws": draws,
-            "losses": losses,
-            "total": total,
-            "avg": avg,
-        })
-    rows.sort(key=lambda r: (-r["total"], -r["avg"]))
-    return jsonify({"leaderboard": rows})
-
-
 @app.route("/api/reset", methods=["POST"])
 def reset():
     with STATE_LOCK:
         STATE["phase"] = "idle"
-        STATE["rounds"] = []
+        STATE["bracket"] = []
+        STATE["round_index"] = 0
+        STATE["next_match_id"] = 1
         STATE["current_match"] = None
         STATE["live_game"] = None
         STATE["match_history"] = []
@@ -1095,13 +1051,6 @@ def reset():
         else:
             item.unlink()
 
-    return jsonify({"ok": True})
-
-
-@app.route("/api/reset_leaderboard", methods=["POST"])
-def reset_leaderboard():
-    if LEADERBOARD_FILE.exists():
-        LEADERBOARD_FILE.unlink()
     return jsonify({"ok": True})
 
 

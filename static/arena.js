@@ -129,20 +129,30 @@ function renderPlayersInfo(playersInfo, mbLimit) {
   });
 }
 
-function renderBracket(queue, currentMatch, history) {
+function roundLabel(matchCount) {
+  if (!matchCount || matchCount <= 0) return "Tur";
+  if (matchCount === 1) return "Final";
+  if (matchCount === 2) return "Yarı Final";
+  if (matchCount === 4) return "Çeyrek Final";
+  return `Tur (Son ${matchCount * 2})`;
+}
+
+function renderBracket(bracket, currentMatch) {
   const div = document.getElementById("bracket");
   div.innerHTML = "";
   
-  if (!queue && (!history || history.length === 0)) {
-    div.innerHTML = `<div style="color:#64748b;font-size:0.8rem">Lig başlamadı veya maç yok</div>`;
+  if (!bracket || bracket.length === 0) {
+    div.innerHTML = `<div style="color:#64748b;font-size:0.8rem">Turnuva başlamadı veya maç yok</div>`;
     return;
   }
-  
-  let allMatches = [];
-  if (history) allMatches = allMatches.concat(history);
-  if (queue) allMatches = allMatches.concat(queue.filter(m => !m.played));
-  
-  allMatches.forEach((m, idx) => {
+
+  bracket.forEach((roundMatches, rIdx) => {
+    const header = document.createElement("div");
+    header.style.cssText = "margin-top:0.25rem;color:#94a3b8;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.05em";
+    header.textContent = `${roundLabel(roundMatches.length)} — Tur ${rIdx + 1}`;
+    div.appendChild(header);
+
+    roundMatches.forEach((m, idx) => {
       const card = document.createElement("div");
       card.className = "match-card";
       card.style.flex = "0 0 auto";
@@ -167,7 +177,8 @@ function renderBracket(queue, currentMatch, history) {
       }
       
       div.appendChild(card);
-  });
+      });
+      });
 }
 
 function renderMatchInfo(state) {
@@ -203,26 +214,6 @@ function renderEvents(game) {
   div.scrollTop = div.scrollHeight;
 }
 
-function renderLeaderboard(rows) {
-  const tbody = document.querySelector("#leaderboard tbody");
-  tbody.innerHTML = "";
-  if (!rows || rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" style="color:#94a3b8;text-align:center">Henüz veri yok</td></tr>`;
-    return;
-  }
-  rows.forEach((r, i) => {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${i+1}</td><td>${r.name}</td>
-                    <td>${r.played || 0}</td>
-                    <td>${r.wins || 0}</td>
-                    <td>${r.draws || 0}</td>
-                    <td>${r.losses || 0}</td>
-                    <td><b>${r.total || 0}</b></td>
-                    <td>${r.avg || 0}</td>`;
-    tbody.appendChild(tr);
-  });
-}
-
 function renderHistory(hist) {
   const div = document.getElementById("history");
   if (!div) return;
@@ -247,15 +238,14 @@ let configSyncedOnce = false;
 let globalPlayersList = []; // store for modal
 async function poll() {
   try {
-    const [s, pi, lb] = await Promise.all([
+    const [s, pi] = await Promise.all([
       fetch("/api/state").then(r => r.json()),
       fetch("/api/players_info").then(r => r.json()),
-      fetch("/api/leaderboard").then(r => r.json()),
     ]);
     globalPlayersList = pi.players.filter(p => !p.oversized).map(p => p.name);
     setPhase(s.phase, s.tournament_id);
     renderPlayersInfo(pi.players, pi.mb_limit);
-    renderBracket(s.queue, s.current_match, s.match_history);
+    renderBracket(s.bracket, s.current_match);
     renderMatchInfo(s);
     if (s.live_game) {
       drawGrid(s.live_game);
@@ -266,7 +256,6 @@ async function poll() {
       renderSnakeStats(null);
       renderEvents(null);
     }
-    renderLeaderboard(lb.leaderboard);
     renderHistory(s.match_history);
 
     // İlk açılışta config alanlarını server'dan al
@@ -317,7 +306,6 @@ document.getElementById("uploadForm").addEventListener("submit", async (ev) => {
 });
 
 document.getElementById("startBtn").addEventListener("click", async () => {
-  const perPlayer = document.getElementById("perPlayerInput").value;
   // Başlamadan önce ayarları beklemeden gönder (debounce iptal)
   if (configDebounce) { clearTimeout(configDebounce); }
   const t_lim = parseFloat(document.getElementById("timeLimitInput").value);
@@ -326,7 +314,7 @@ document.getElementById("startBtn").addEventListener("click", async () => {
   const r = await fetch("/api/start", { 
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ per_player: perPlayer })
+      body: JSON.stringify({})
   });
   const j = await r.json();
   if (!j.ok) alert(j.error);
@@ -394,129 +382,6 @@ document.getElementById("confirmManualStartBtn").addEventListener("click", async
   }
 });
 
-// Remove old manual things
-
-// ---- Manual Bracket Modal ----
-let manualList = [];
-const manualModal = document.getElementById("manualBracketModal");
-
-document.getElementById("startManualBtn").addEventListener("click", () => {
-  if (globalPlayersList.length < 2) return alert("En az 2 oyuncu gerekli.");
-  manualList = [...globalPlayersList];
-  renderManualList();
-  manualModal.showModal();
-});
-
-document.getElementById("cancelManualStartBtn").addEventListener("click", () => {
-  manualModal.close();
-});
-
-function moveManualItem(index, dir) {
-  if (index + dir < 0 || index + dir >= manualList.length) return;
-  const temp = manualList[index];
-  manualList[index] = manualList[index + dir];
-  manualList[index + dir] = temp;
-  renderManualList();
-}
-
-// Global for HTML onclick / drag
-window.moveManualItem = moveManualItem;
-
-let draggedIndex = null;
-window.handleDragStart = (e, i) => {
-  draggedIndex = i;
-  e.dataTransfer.effectAllowed = "move";
-  setTimeout(() => e.target.style.opacity = "0.5", 0);
-};
-window.handleDragOver = (e) => {
-  e.preventDefault();
-  e.dataTransfer.dropEffect = "move";
-  return false;
-};
-window.handleDrop = (e, targetIndex) => {
-  e.stopPropagation();
-  if (draggedIndex !== null && draggedIndex !== targetIndex) {
-    const item = manualList.splice(draggedIndex, 1)[0];
-    manualList.splice(targetIndex, 0, item);
-  }
-};
-window.handleDragEnd = (e) => {
-  e.target.style.opacity = "1";
-  draggedIndex = null;
-  renderManualList();
-};
-
-window.handleMatchChange = (e, currentIndex) => {
-  let matchNum = parseInt(e.target.value);
-  const maxMatch = Math.ceil(manualList.length / 2);
-  if (isNaN(matchNum) || matchNum < 1) matchNum = 1;
-  if (matchNum > maxMatch) matchNum = maxMatch;
-  
-  let targetIndex = (matchNum - 1) * 2;
-  if (targetIndex !== currentIndex && targetIndex !== currentIndex - 1) {
-    const item = manualList.splice(currentIndex, 1)[0];
-    if (targetIndex >= manualList.length) {
-      manualList.push(item);
-    } else {
-      manualList.splice(targetIndex, 0, item);
-    }
-    renderManualList();
-  }
-};
-
-function renderManualList() {
-  const container = document.getElementById("sortablePlayers");
-  if (!container) return;
-  let html = "";
-  
-  for (let i = 0; i < manualList.length; i++) {
-    const p = manualList[i];
-    const isPairStart = (i % 2 === 0);
-    
-    if (isPairStart) {
-      html += `<div style="border:1px solid #334155; padding:0.5rem; border-radius:6px; background:#0f172a; display:flex; flex-direction:column; gap:0.4rem; box-sizing:border-box;">`;
-      html += `<div style="font-size:0.75rem; color:#94a3b8; text-transform:uppercase; letter-spacing:0.05em; font-weight:bold; margin-bottom:0.2rem;">⚔️ Eşleşme ${Math.floor(i/2) + 1}</div>`;
-    }
-    
-    html += `
-      <div draggable="true"
-           ondragstart="handleDragStart(event, ${i})"
-           ondragover="handleDragOver(event)"
-           ondrop="handleDrop(event, ${i})"
-           ondragend="handleDragEnd(event)"
-           style="display:flex; justify-content:space-between; align-items:center; background:#1e293b; padding:0.3rem 0.5rem; border-radius:4px; cursor:grab; border-left:3px solid #6366f1; transition: background 0.2s; gap:0.5rem;">
-        <span style="font-size:0.85rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;"><b>${i + 1}.</b> ${p}</span>
-        <input type="number" min="1" max="${Math.ceil(manualList.length/2)}" value="${Math.floor(i/2) + 1}"
-               onchange="handleMatchChange(event, ${i})"
-               style="width:2.5rem; padding:0.1rem; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:3px; text-align:center; font-size:0.8rem;" title="Gitmek istediği eşleşme numarası">
-        <span style="color:#64748b; font-size:1.1rem; cursor:grab; line-height:1; padding-left:0.2rem;">≡</span>
-      </div>`;
-      
-    if (!isPairStart || i === manualList.length - 1) {
-      html += `</div>`; // Close pair container
-    }
-  }
-  container.innerHTML = html;
-}
-
-document.getElementById("confirmManualStartBtn").addEventListener("click", async () => {
-  if (configDebounce) { clearTimeout(configDebounce); }
-  const t_lim = parseFloat(document.getElementById("timeLimitInput").value);
-  await postConfig({ time_limit: isNaN(t_lim) ? 0.1 : t_lim });
-
-  const r = await fetch("/api/start", { 
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ players: manualList })
-  });
-  const j = await r.json();
-  if (j.ok) {
-    manualModal.close();
-  } else {
-    alert(j.error);
-  }
-});
-
 document.getElementById("resetBtn").addEventListener("click", async () => {
   if (!confirm("Turnuvayı ve tüm kayıtlı oyuncuları tamamen sıfırlamak (SİLMEK) istediğinize emin misiniz? Bu işlem geri alınamaz!")) return;
   await fetch("/api/reset", { method: "POST" });
@@ -530,12 +395,6 @@ if (resetBracketBtn) {
     await fetch("/api/reset", { method: "POST" });
   });
 }
-
-document.getElementById("resetLbBtn").addEventListener("click", async (e) => {
-  e.stopPropagation();
-  if (!confirm("Tüm leaderboard puanları silinsin mi?")) return;
-  await fetch("/api/reset_leaderboard", { method: "POST" });
-});
 
 const slider = document.getElementById("speedSlider");
 const speedVal = document.getElementById("speedVal");
